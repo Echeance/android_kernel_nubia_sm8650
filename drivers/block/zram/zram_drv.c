@@ -1242,13 +1242,14 @@ static int zram_block_state_show(struct seq_file *seq, void *v)
 	zram_slot_lock(zram, index);
 	if (zram_allocated(zram, index)) {
 		ts = ktime_to_timespec64(zram->table[index].ac_time);
-		seq_printf(seq, "%12lu %12lld.%06lu %c%c%c%c\n",
+		seq_printf(seq, "%12lu %12lld.%06lu %c%c%c%c%c\n",
 			   index, (s64)ts.tv_sec,
 			   ts.tv_nsec / NSEC_PER_USEC,
 			   zram_test_flag(zram, index, ZRAM_SAME) ? 's' : '.',
 			   zram_test_flag(zram, index, ZRAM_WB) ? 'w' : '.',
 			   zram_test_flag(zram, index, ZRAM_HUGE) ? 'h' : '.',
-			   zram_test_flag(zram, index, ZRAM_IDLE) ? 'i' : '.');
+			   zram_test_flag(zram, index, ZRAM_IDLE) ? 'i' : '.',
+			   zram_get_priority(zram, index) ? 'r' : '.');
 	}
 	zram_slot_unlock(zram, index);
 
