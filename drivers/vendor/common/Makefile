@@ -3,4 +3,5 @@ obj-$(CONFIG_POWER_VENDOR_COMMON) += power/
 obj-$(CONFIG_SOC_FAN) += fan/
 obj-$(CONFIG_AW9620X_SAR) += aw96205/
 obj-y += touchscreen_v2/goodix_berlin_driver_9916r/
+obj-$(CONFIG_ZTE_TOUCHSCREEN_V2) += touchscreen_v2/ztp/
 obj-y  += nubia_hw_version/

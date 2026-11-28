@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0
+menuconfig ZTE_TOUCHSCREEN_V2
+	tristate "ZTE touchscreen framework (zte_tpd)"
+	default n
+	help
+	  ZTE touchscreen core (ztp) used by the Goodix THP driver on
+	  nubia RedMagic 10 Air (qvymir). Builds zte_tpd.ko.
+
+if ZTE_TOUCHSCREEN_V2
+
+config TOUCHSCREEN_GOODIX_BRL_THP
+	bool "Goodix berlin THP (touch host processing) backend"
+	default n
+
+config TOUCHSCREEN_BOARD_NAME
+	string "config board firmware folder"
+
+config TOUCHSCREEN_DRM_PANEL_NOTIFIER
+	bool "add qcom drm panel support"
+	default n
+
+config TOUCHSCREEN_UFP_MAC
+	bool "tp under fingerprint status machine"
+	default n
+
+config TOUCHSCREEN_POINT_REPORT_CHECK
+	bool "all point clean when tp irq timeout"
+	default n
+
+endif
