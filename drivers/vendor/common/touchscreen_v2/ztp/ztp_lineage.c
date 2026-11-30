@@ -29,8 +29,8 @@
  * wake-up, which overwrote the value stored for the next resume. Nothing was ever armed.
  * So the hardware arming is decoupled from the HAL requests:
  *   - an enable arms the gesture (applied at the next resume if it came in suspend);
- *   - a disable while the screen is on (the HAL dropping its doze sensors on wake-up)
- *     is not forwarded; gesture_en[] alone stops the reports;
+ *   - a disable is never forwarded (wake-up teardown, one-shot sensors disabled by the
+ *     HAL right after firing); gesture_en[] alone stops the reports;
  *   - at each screen-on, a gesture the HAL did not ask for during the last screen-off
  *     period is disarmed (user turned the setting off).
  * Limitation: after boot or after turning a setting on, the gesture works from the
@@ -149,13 +149,13 @@ static ssize_t gesture_en_store(int gesture, const char *buf, size_t count)
 			gesture_seen_off[gesture] = true;
 		gesture_armed[gesture] = true;
 		ztp_lineage_apply_gesture(gesture, true);
-	} else if (atomic_read(&current_lcd_state) != SCREEN_ON) {
-		/* explicit disable during screen-off (e.g. setting changed while dozing) */
-		gesture_seen_off[gesture] = false;
-		gesture_armed[gesture] = false;
-		ztp_lineage_apply_gesture(gesture, false);
 	}
-	/* else: wake-up teardown by the HAL, keep the gesture armed (see header) */
+	/*
+	 * Disables are never forwarded: the HAL tears its doze sensors down at every wake-up,
+	 * and the tap/udfps sensors are one-shot (the HAL disables them right after they fired,
+	 * screen still off). gesture_en[] alone stops the reports; ztp_lineage_lcd_on() disarms
+	 * a gesture that was not requested again during the screen-off period.
+	 */
 	mutex_unlock(&lineage_lock);
 
 	return count;
