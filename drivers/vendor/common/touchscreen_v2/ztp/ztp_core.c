@@ -19,6 +19,7 @@
 #include <linux/of.h>
 #include "ztp_core.h"
 #include "ztp_common.h"
+#include "ztp_lineage.h"
 
 struct ztp_device *tpd_cdev = NULL;
 struct proc_dir_entry *tpd_proc_dir = NULL;
@@ -2196,10 +2197,12 @@ static void tpd_report_uevent(u8 gesture_key)
 	case single_tap:
 		TPD_DMESG("%s single tap gesture", __func__);
 		envp[0] = "single_tap=true";
+		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_SINGLE);
 		break;
 	case double_tap:
 		TPD_DMESG("%s double tap gesture", __func__);
 		envp[0] = "double_tap=true";
+		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_DOUBLE);
 		break;
 	case pen_low_batt:
 		TPD_DMESG("%s pen low batt", __func__);
@@ -2537,6 +2540,7 @@ static void  zte_touch_deinit(void)
 		destroy_workqueue(cdev->tpd_wq);
 	}
 	tpd_fw_sysfs_remove();
+	ztp_lineage_exit();
 	zte_touch_pdev_unregister();
 	ztp_release = true;
 }
@@ -2566,6 +2570,7 @@ static int zte_touch_probe(struct platform_device *pdev)
 #endif
 	create_tpd_proc_entry();
 	tpd_fw_sysfs_init();
+	ztp_lineage_init();
 	tpd_clean_all_event();
 #ifdef CONFIG_TOUCHSCREEN_UFP_MAC
 	ufp_mac_init();

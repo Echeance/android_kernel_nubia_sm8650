@@ -13,6 +13,7 @@
 struct wakeup_source tp_wakeup;
 
 #include "ztp_common.h"
+#include "ztp_lineage.h"
 
 #define SINGLE_TAP_DELAY	600
 
@@ -69,6 +70,11 @@ void ufp_report_gesture_uevent(char *str)
 
         __pm_wakeup_event(&tp_wakeup, 2000);
 
+	if (!strcmp(str, SINGLE_TAP_GESTURE))
+		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_SINGLE);
+	else if (!strcmp(str, DOUBLE_TAP_GESTURE))
+		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_DOUBLE);
+
 	if (!strcmp(str, SINGLE_TAP_GESTURE)) {
 		atomic_set(&ufp_tp_ops.ato_is_single_tap, 1);
 		mod_delayed_work(ufp_tp_ops.single_tap_workqueue,
@@ -88,8 +94,10 @@ static inline void __report_ufp_uevent(char *str)
 		return;
 	}
 
-	if (!strcmp(str, AOD_AREAMEET_DOWN))
+	if (!strcmp(str, AOD_AREAMEET_DOWN)) {
 		ufp_report_gesture_uevent(SINGLE_TAP_GESTURE);
+		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_FOD);
+	}
 
 	envp[0] = str;
 	envp[1] = tppower_to_str[atomic_read(&current_lcd_state)];

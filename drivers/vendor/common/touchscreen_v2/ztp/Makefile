@@ -6,7 +6,7 @@
 #
 ccflags-y += -I$(srctree)/drivers/vendor/common/touchscreen_v2/ztp/
 
-zte_tpd-y := ztp_core.o ztp_report_algo.o ztp_state_change.o
+zte_tpd-y := ztp_core.o ztp_report_algo.o ztp_state_change.o ztp_lineage.o
 zte_tpd-$(CONFIG_TOUCHSCREEN_UFP_MAC) += ztp_ufp.o
 
 zte_tpd-$(CONFIG_TOUCHSCREEN_GOODIX_BRL_THP) += \

@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * LineageOS compatibility layer for the ZTE ztp touch framework (qvymir / NX779J).
+ *
+ * The nubia sm8650 common userspace (touch HAL, sensors HAL tap/udfps sensors,
+ * TouchscreenRotation) was written for the RM9 Pro goodix_ts driver and expects:
+ *   /sys/devices/platform/goodix_ts.0/rotation          (w)  display rotation 0..3
+ *   /sys/devices/platform/goodix_ts.0/rate_boost        (rw) high touch polling rate
+ *   /sys/devices/platform/goodix_ts.0/gesture/{double,single,fod}_en       (rw)
+ *   /sys/devices/platform/goodix_ts.0/gesture/{double,single,fod}_pressed  (r, sysfs_notify)
+ * On qvymir the touch runs in THP mode through zte_tpd (ztp core + goodix THP), which
+ * only exposes /proc/touchscreen/... and reports gestures through uevents. This file
+ * registers a "goodix_ts.0" platform device carrying the expected attributes and
+ * forwards them to the ztp callbacks.
+ *
+ *   double_en -> wake_gesture (double tap)
+ *   single_en -> single_aod   (single tap)
+ *   fod_en    -> single_tap   (finger on the UDFPS area while the screen is off)
+ *   rate_boost=1 -> tp_report_rate=4 (960 Hz, interpolated from 480 Hz) + play_game=1
+ *                   (game mode is what makes the driver re-apply the rate after resume)
+ *   rate_boost=0 -> play_game=0 (driver goes back to 240 Hz) + tp_report_rate=1
+ */
+
+#include <linux/kernel.h>
+#include <linux/device.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/sysfs.h>
+#include "ztp_common.h"
+#include "ztp_lineage.h"
+
+#define ZTP_LINEAGE_RATE_BOOST	4	/* tp_freq_960Hz */
+#define ZTP_LINEAGE_RATE_NORMAL	1	/* tp_freq_240Hz (driver default) */
+
+static struct platform_device *lineage_pdev;
+static DEFINE_MUTEX(lineage_lock);
+
+static bool gesture_en[ZTP_LINEAGE_GESTURE_MAX];
+static bool gesture_pressed[ZTP_LINEAGE_GESTURE_MAX];
+static const char * const gesture_pressed_name[ZTP_LINEAGE_GESTURE_MAX] = {
+	[ZTP_LINEAGE_GESTURE_SINGLE] = "single_pressed",
+	[ZTP_LINEAGE_GESTURE_DOUBLE] = "double_pressed",
+	[ZTP_LINEAGE_GESTURE_FOD] = "fod_pressed",
+};
+static bool rate_boost;
+static int rotation;
+
+/* The THP backend fills cdev->private and the callbacks ~1 s after probe. */
+static struct ztp_device *ztp_lineage_cdev(void)
+{
+	struct ztp_device *cdev = tpd_cdev;
+
+	if (!cdev || !cdev->private)
+		return NULL;
+	return cdev;
+}
+
+static void ztp_lineage_apply_gesture(int gesture, bool enable)
+{
+	struct ztp_device *cdev = ztp_lineage_cdev();
+
+	if (!cdev)
+		return;
+
+	switch (gesture) {
+	case ZTP_LINEAGE_GESTURE_DOUBLE:
+		if (cdev->wake_gesture)
+			cdev->wake_gesture(cdev, enable ? 1 : 0);
+		break;
+	case ZTP_LINEAGE_GESTURE_SINGLE:
+		if (cdev->set_singleaod)
+			cdev->set_singleaod(cdev, enable ? 5 : 0);
+		break;
+	case ZTP_LINEAGE_GESTURE_FOD:
+		if (cdev->set_singletap)
+			cdev->set_singletap(cdev, enable ? 5 : 0);
+		break;
+	}
+}
+
+static void ztp_lineage_apply_rate_boost(bool enable)
+{
+	struct ztp_device *cdev = ztp_lineage_cdev();
+
+	if (!cdev || !cdev->set_tp_report_rate || !cdev->set_play_game)
+		return;
+
+	if (enable) {
+		cdev->set_tp_report_rate(cdev, ZTP_LINEAGE_RATE_BOOST);
+		cdev->set_play_game(cdev, 1);
+	} else {
+		cdev->set_play_game(cdev, 0);
+		cdev->set_tp_report_rate(cdev, ZTP_LINEAGE_RATE_NORMAL);
+	}
+}
+
+void ztp_lineage_report_gesture(int gesture)
+{
+	if (gesture < 0 || gesture >= ZTP_LINEAGE_GESTURE_MAX || !lineage_pdev)
+		return;
+
+	if (!READ_ONCE(gesture_en[gesture]))
+		return;
+
+	WRITE_ONCE(gesture_pressed[gesture], true);
+	sysfs_notify(&lineage_pdev->dev.kobj, "gesture", gesture_pressed_name[gesture]);
+	pr_info("tpd_lineage: %s\n", gesture_pressed_name[gesture]);
+}
+
+/* ---- gesture/ group ---- */
+
+static ssize_t gesture_en_show(int gesture, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(gesture_en[gesture]) ? 1 : 0);
+}
+
+static ssize_t gesture_en_store(int gesture, const char *buf, size_t count)
+{
+	bool val;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	mutex_lock(&lineage_lock);
+	WRITE_ONCE(gesture_pressed[gesture], false);
+	WRITE_ONCE(gesture_en[gesture], val);
+	ztp_lineage_apply_gesture(gesture, val);
+	mutex_unlock(&lineage_lock);
+
+	return count;
+}
+
+static ssize_t gesture_pressed_show(int gesture, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(gesture_pressed[gesture]) ? 1 : 0);
+}
+
+#define ZTP_LINEAGE_GESTURE_ATTRS(_name, _id)					\
+static ssize_t _name##_en_show(struct device *dev,				\
+		struct device_attribute *attr, char *buf)			\
+{										\
+	return gesture_en_show(_id, buf);					\
+}										\
+static ssize_t _name##_en_store(struct device *dev,				\
+		struct device_attribute *attr, const char *buf, size_t count)	\
+{										\
+	return gesture_en_store(_id, buf, count);				\
+}										\
+static ssize_t _name##_pressed_show(struct device *dev,			\
+		struct device_attribute *attr, char *buf)			\
+{										\
+	return gesture_pressed_show(_id, buf);					\
+}										\
+static DEVICE_ATTR_RW(_name##_en);						\
+static DEVICE_ATTR_RO(_name##_pressed)
+
+ZTP_LINEAGE_GESTURE_ATTRS(single, ZTP_LINEAGE_GESTURE_SINGLE);
+ZTP_LINEAGE_GESTURE_ATTRS(double, ZTP_LINEAGE_GESTURE_DOUBLE);
+ZTP_LINEAGE_GESTURE_ATTRS(fod, ZTP_LINEAGE_GESTURE_FOD);
+
+static struct attribute *gesture_attrs[] = {
+	&dev_attr_single_en.attr,
+	&dev_attr_single_pressed.attr,
+	&dev_attr_double_en.attr,
+	&dev_attr_double_pressed.attr,
+	&dev_attr_fod_en.attr,
+	&dev_attr_fod_pressed.attr,
+	NULL,
+};
+
+static const struct attribute_group gesture_group = {
+	.name = "gesture",
+	.attrs = gesture_attrs,
+};
+
+/* ---- top level ---- */
+
+static ssize_t rotation_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(rotation));
+}
+
+static ssize_t rotation_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct ztp_device *cdev;
+	int val;
+
+	if (kstrtoint(buf, 10, &val) || val < 0 || val > 3)
+		return -EINVAL;
+
+	mutex_lock(&lineage_lock);
+	WRITE_ONCE(rotation, val);
+	cdev = ztp_lineage_cdev();
+	if (cdev && cdev->set_display_rotation) {
+		cdev->display_rotation = val;
+		cdev->set_display_rotation(cdev, val);
+	}
+	mutex_unlock(&lineage_lock);
+
+	return count;
+}
+static DEVICE_ATTR_RW(rotation);
+
+static ssize_t rate_boost_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(rate_boost) ? 1 : 0);
+}
+
+static ssize_t rate_boost_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	bool val;
+
+	if (kstrtobool(buf, &val))
+		return -EINVAL;
+
+	mutex_lock(&lineage_lock);
+	WRITE_ONCE(rate_boost, val);
+	ztp_lineage_apply_rate_boost(val);
+	mutex_unlock(&lineage_lock);
+
+	return count;
+}
+static DEVICE_ATTR_RW(rate_boost);
+
+static struct attribute *lineage_attrs[] = {
+	&dev_attr_rotation.attr,
+	&dev_attr_rate_boost.attr,
+	NULL,
+};
+
+static const struct attribute_group lineage_group = {
+	.attrs = lineage_attrs,
+};
+
+static const struct attribute_group *lineage_groups[] = {
+	&lineage_group,
+	&gesture_group,
+	NULL,
+};
+
+int ztp_lineage_init(void)
+{
+	struct platform_device *pdev;
+	int ret;
+
+	if (lineage_pdev)
+		return 0;
+
+	pdev = platform_device_alloc("goodix_ts", 0);
+	if (!pdev)
+		return -ENOMEM;
+
+	/* groups are created before the KOBJ_ADD uevent, so ueventd can chown them */
+	pdev->dev.groups = lineage_groups;
+
+	ret = platform_device_add(pdev);
+	if (ret) {
+		pr_err("tpd_lineage: failed to add goodix_ts.0: %d\n", ret);
+		platform_device_put(pdev);
+		return ret;
+	}
+
+	lineage_pdev = pdev;
+	pr_info("tpd_lineage: goodix_ts.0 compat interface registered\n");
+	return 0;
+}
+
+void ztp_lineage_exit(void)
+{
+	if (!lineage_pdev)
+		return;
+
+	platform_device_unregister(lineage_pdev);
+	lineage_pdev = NULL;
+}
