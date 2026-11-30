@@ -19,6 +19,22 @@
  *   rate_boost=1 -> tp_report_rate=4 (960 Hz, interpolated from 480 Hz) + play_game=1
  *                   (game mode is what makes the driver re-apply the rate after resume)
  *   rate_boost=0 -> play_game=0 (driver goes back to 240 Hz) + tp_report_rate=1
+ *
+ * Gesture arming vs. the THP suspend sequence:
+ * The ZTE stack treats gestures as persistent settings: the IC enters gesture mode at
+ * suspend only if a gesture was armed while the screen was on, and a change made while
+ * suspended is only stored and applied at the next resume. The Lineage sensors HAL does
+ * the opposite: SystemUI's DozeSensors enable the tap/udfps sensors ~200 ms after the
+ * panel blanked (the touch is already powered off) and disable them again during the
+ * wake-up, which overwrote the value stored for the next resume. Nothing was ever armed.
+ * So the hardware arming is decoupled from the HAL requests:
+ *   - an enable arms the gesture (applied at the next resume if it came in suspend);
+ *   - a disable while the screen is on (the HAL dropping its doze sensors on wake-up)
+ *     is not forwarded; gesture_en[] alone stops the reports;
+ *   - at each screen-on, a gesture the HAL did not ask for during the last screen-off
+ *     period is disarmed (user turned the setting off).
+ * Limitation: after boot or after turning a setting on, the gesture works from the
+ * second screen-off on.
  */
 
 #include <linux/kernel.h>
@@ -29,6 +45,8 @@
 #include "ztp_common.h"
 #include "ztp_lineage.h"
 
+extern atomic_t current_lcd_state;
+
 #define ZTP_LINEAGE_RATE_BOOST	4	/* tp_freq_960Hz */
 #define ZTP_LINEAGE_RATE_NORMAL	1	/* tp_freq_240Hz (driver default) */
 
@@ -36,6 +54,8 @@ static struct platform_device *lineage_pdev;
 static DEFINE_MUTEX(lineage_lock);
 
 static bool gesture_en[ZTP_LINEAGE_GESTURE_MAX];
+static bool gesture_armed[ZTP_LINEAGE_GESTURE_MAX];	/* arming requested to the backend */
+static bool gesture_seen_off[ZTP_LINEAGE_GESTURE_MAX];	/* HAL enabled it since last screen-on */
 static bool gesture_pressed[ZTP_LINEAGE_GESTURE_MAX];
 static const char * const gesture_pressed_name[ZTP_LINEAGE_GESTURE_MAX] = {
 	[ZTP_LINEAGE_GESTURE_SINGLE] = "single_pressed",
@@ -124,10 +144,45 @@ static ssize_t gesture_en_store(int gesture, const char *buf, size_t count)
 	mutex_lock(&lineage_lock);
 	WRITE_ONCE(gesture_pressed[gesture], false);
 	WRITE_ONCE(gesture_en[gesture], val);
-	ztp_lineage_apply_gesture(gesture, val);
+	if (val) {
+		if (atomic_read(&current_lcd_state) != SCREEN_ON)
+			gesture_seen_off[gesture] = true;
+		gesture_armed[gesture] = true;
+		ztp_lineage_apply_gesture(gesture, true);
+	} else if (atomic_read(&current_lcd_state) != SCREEN_ON) {
+		/* explicit disable during screen-off (e.g. setting changed while dozing) */
+		gesture_seen_off[gesture] = false;
+		gesture_armed[gesture] = false;
+		ztp_lineage_apply_gesture(gesture, false);
+	}
+	/* else: wake-up teardown by the HAL, keep the gesture armed (see header) */
 	mutex_unlock(&lineage_lock);
 
 	return count;
+}
+
+/* Called by the ztp state machine when the panel turns on (before the HAL teardown). */
+void ztp_lineage_lcd_on(void)
+{
+	int g;
+
+	if (!lineage_pdev)
+		return;
+
+	mutex_lock(&lineage_lock);
+	for (g = 0; g < ZTP_LINEAGE_GESTURE_MAX; g++) {
+		if (gesture_armed[g] && !gesture_seen_off[g]) {
+			gesture_armed[g] = false;
+			ztp_lineage_apply_gesture(g, false);
+			pr_info("tpd_lineage: %s disarmed (not requested while screen off)\n",
+				gesture_pressed_name[g]);
+		} else if (gesture_armed[g]) {
+			/* re-assert: the backend may have been probed after the first request */
+			ztp_lineage_apply_gesture(g, true);
+		}
+		gesture_seen_off[g] = false;
+	}
+	mutex_unlock(&lineage_lock);
 }
 
 static ssize_t gesture_pressed_show(int gesture, char *buf)

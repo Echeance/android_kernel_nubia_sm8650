@@ -6,6 +6,7 @@
 #include "ztp_common.h"
 #ifdef CONFIG_TOUCHSCREEN_UFP_MAC
 #include "ztp_ufp.h"
+#include "ztp_lineage.h"
 #endif
 
 static char *lcdstate_to_str[] = {
@@ -142,6 +143,9 @@ void change_tp_state(lcdchange lcd_change)
 	}
 
 	mutex_unlock(&cdev->tp_resume_mutex);
+
+	if (lcd_change == ON)
+		ztp_lineage_lcd_on();
 }
 
 static void tpd_resume_work(struct work_struct *work)

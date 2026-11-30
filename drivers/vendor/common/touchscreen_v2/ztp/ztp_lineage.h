@@ -12,5 +12,6 @@ enum {
 int ztp_lineage_init(void);
 void ztp_lineage_exit(void);
 void ztp_lineage_report_gesture(int gesture);
+void ztp_lineage_lcd_on(void);
 
 #endif /* _ZTP_LINEAGE_H_ */
