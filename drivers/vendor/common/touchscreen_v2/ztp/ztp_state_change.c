@@ -4,9 +4,9 @@
  ***********************/
 
 #include "ztp_common.h"
+#include "ztp_lineage.h"
 #ifdef CONFIG_TOUCHSCREEN_UFP_MAC
 #include "ztp_ufp.h"
-#include "ztp_lineage.h"
 #endif
 
 static char *lcdstate_to_str[] = {
@@ -120,9 +120,11 @@ static void doze(lcdchange lcd_change)
 void change_tp_state(lcdchange lcd_change)
 {
 	struct ztp_device *cdev = tpd_cdev;
+	int old_state;
 
 	mutex_lock(&cdev->tp_resume_mutex);
 
+	old_state = atomic_read(&current_lcd_state);
 	UFP_INFO("current_lcd_state:%s, lcd change:%s\n",
 			lcdstate_to_str[atomic_read(&current_lcd_state)],
 							lcdchange_to_str[lcd_change]);
@@ -144,7 +146,9 @@ void change_tp_state(lcdchange lcd_change)
 
 	mutex_unlock(&cdev->tp_resume_mutex);
 
-	if (lcd_change == ON)
+	/* only on a real off/doze -> on transition (a duplicate ON would disarm gestures) */
+	if (lcd_change == ON && old_state != SCREEN_ON &&
+	    atomic_read(&current_lcd_state) == SCREEN_ON)
 		ztp_lineage_lcd_on();
 }
 

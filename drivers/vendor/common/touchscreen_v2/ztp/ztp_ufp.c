@@ -61,7 +61,13 @@ static void ufp_single_tap_work(struct work_struct *work)
 	atomic_set(&ufp_tp_ops.ato_is_single_tap, 0);
 }
 
-void ufp_report_gesture_uevent(char *str)
+/*
+ * to_lineage: also report the tap to the Lineage goodix_ts.0 compat nodes. Not for the
+ * single tap ZTE emits on a screen-off fingerprint press (AOD_AREAMEET_DOWN): that one is
+ * reported as fod_pressed only, otherwise DozeSensors also wakes the screen (WAKE_REASON_TAP,
+ * DOZE->ON transition) in the middle of the UDFPS capture.
+ */
+static void __ufp_report_gesture_uevent(char *str, bool to_lineage)
 {
 	char *envp[2];
 	envp[0] = str;
@@ -70,9 +76,9 @@ void ufp_report_gesture_uevent(char *str)
 
         __pm_wakeup_event(&tp_wakeup, 2000);
 
-	if (!strcmp(str, SINGLE_TAP_GESTURE))
+	if (to_lineage && !strcmp(str, SINGLE_TAP_GESTURE))
 		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_SINGLE);
-	else if (!strcmp(str, DOUBLE_TAP_GESTURE))
+	else if (to_lineage && !strcmp(str, DOUBLE_TAP_GESTURE))
 		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_DOUBLE);
 
 	if (!strcmp(str, SINGLE_TAP_GESTURE)) {
@@ -85,6 +91,11 @@ void ufp_report_gesture_uevent(char *str)
 	UFP_INFO("%s", str);
 }
 
+void ufp_report_gesture_uevent(char *str)
+{
+	__ufp_report_gesture_uevent(str, true);
+}
+
 static inline void __report_ufp_uevent(char *str)
 {
 	char *envp[3];
@@ -95,7 +106,7 @@ static inline void __report_ufp_uevent(char *str)
 	}
 
 	if (!strcmp(str, AOD_AREAMEET_DOWN)) {
-		ufp_report_gesture_uevent(SINGLE_TAP_GESTURE);
+		__ufp_report_gesture_uevent(SINGLE_TAP_GESTURE, false);
 		ztp_lineage_report_gesture(ZTP_LINEAGE_GESTURE_FOD);
 	}
 
