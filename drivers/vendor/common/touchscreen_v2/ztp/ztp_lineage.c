@@ -37,6 +37,8 @@
  * second screen-off on.
  */
 
+#include <linux/atomic.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/device.h>
 #include <linux/mutex.h>
@@ -51,6 +53,8 @@ extern atomic_t current_lcd_state;
 #define ZTP_LINEAGE_RATE_NORMAL	1	/* tp_freq_240Hz (driver default) */
 
 static struct platform_device *lineage_pdev;
+/* LOW-19: gesture reports using lineage_pdev right now (exit() waits for them) */
+static atomic_t lineage_reporters = ATOMIC_INIT(0);
 static DEFINE_MUTEX(lineage_lock);
 
 static bool gesture_en[ZTP_LINEAGE_GESTURE_MAX];
@@ -64,6 +68,10 @@ static const char * const gesture_pressed_name[ZTP_LINEAGE_GESTURE_MAX] = {
 };
 static bool rate_boost;
 static int rotation;
+/* LOW-17: written before the THP backend was attached (cdev->private NULL ~1 s after probe):
+ * applied at the next screen-on instead of being lost. */
+static bool rotation_pending;
+static bool rate_boost_pending;
 
 /* The THP backend fills cdev->private and the callbacks ~1 s after probe. */
 static struct ztp_device *ztp_lineage_cdev(void)
@@ -102,8 +110,11 @@ static void ztp_lineage_apply_rate_boost(bool enable)
 {
 	struct ztp_device *cdev = ztp_lineage_cdev();
 
-	if (!cdev || !cdev->set_tp_report_rate || !cdev->set_play_game)
+	if (!cdev || !cdev->set_tp_report_rate || !cdev->set_play_game) {
+		rate_boost_pending = true;
 		return;
+	}
+	rate_boost_pending = false;
 
 	if (enable) {
 		cdev->set_tp_report_rate(cdev, ZTP_LINEAGE_RATE_BOOST);
@@ -116,14 +127,23 @@ static void ztp_lineage_apply_rate_boost(bool enable)
 
 void ztp_lineage_report_gesture(int gesture)
 {
-	if (gesture < 0 || gesture >= ZTP_LINEAGE_GESTURE_MAX || !lineage_pdev)
+	struct platform_device *pdev;
+
+	if (gesture < 0 || gesture >= ZTP_LINEAGE_GESTURE_MAX)
 		return;
 
-	if (!READ_ONCE(gesture_en[gesture]))
+	/* LOW-19: announce the use, then take one snapshot (exit() clears it, then waits) */
+	atomic_inc(&lineage_reporters);
+	smp_mb__after_atomic();
+	pdev = READ_ONCE(lineage_pdev);
+	if (!pdev || !READ_ONCE(gesture_en[gesture])) {
+		atomic_dec(&lineage_reporters);
 		return;
+	}
 
 	WRITE_ONCE(gesture_pressed[gesture], true);
-	sysfs_notify(&lineage_pdev->dev.kobj, "gesture", gesture_pressed_name[gesture]);
+	sysfs_notify(&pdev->dev.kobj, "gesture", gesture_pressed_name[gesture]);
+	atomic_dec(&lineage_reporters);
 	pr_info("tpd_lineage: %s\n", gesture_pressed_name[gesture]);
 }
 
@@ -181,6 +201,27 @@ void ztp_lineage_lcd_on(void)
 			ztp_lineage_apply_gesture(g, true);
 		}
 		gesture_seen_off[g] = false;
+	}
+	if (rotation_pending) {
+		struct ztp_device *cdev = ztp_lineage_cdev();
+
+		if (cdev && cdev->set_display_rotation) {
+			rotation_pending = false;
+			cdev->display_rotation = rotation;
+			cdev->set_display_rotation(cdev, rotation);
+			pr_info("tpd_lineage: pending rotation %d applied\n", rotation);
+		}
+	}
+	/*
+	 * Only a pending "on" is replayed: "off" is the driver default, and replaying it would
+	 * override what init/the power HAL wrote to /proc/touchscreen meanwhile (480 Hz profile).
+	 */
+	if (rate_boost_pending && !rate_boost)
+		rate_boost_pending = false;
+	if (rate_boost_pending) {
+		ztp_lineage_apply_rate_boost(true);
+		if (!rate_boost_pending)
+			pr_info("tpd_lineage: pending rate_boost applied\n");
 	}
 	mutex_unlock(&lineage_lock);
 }
@@ -249,8 +290,11 @@ static ssize_t rotation_store(struct device *dev,
 	WRITE_ONCE(rotation, val);
 	cdev = ztp_lineage_cdev();
 	if (cdev && cdev->set_display_rotation) {
+		rotation_pending = false;
 		cdev->display_rotation = val;
 		cdev->set_display_rotation(cdev, val);
+	} else {
+		rotation_pending = true;
 	}
 	mutex_unlock(&lineage_lock);
 
@@ -326,9 +370,15 @@ int ztp_lineage_init(void)
 
 void ztp_lineage_exit(void)
 {
-	if (!lineage_pdev)
+	struct platform_device *pdev = lineage_pdev;
+
+	if (!pdev)
 		return;
 
-	platform_device_unregister(lineage_pdev);
-	lineage_pdev = NULL;
+	/* LOW-19: hide it from the gesture reporter (IRQ thread), wait for reports in flight */
+	WRITE_ONCE(lineage_pdev, NULL);
+	smp_mb();
+	while (atomic_read(&lineage_reporters))
+		usleep_range(100, 200);
+	platform_device_unregister(pdev);
 }
