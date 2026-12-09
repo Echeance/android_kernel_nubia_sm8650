@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/i2c.h>
+#include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -70,6 +71,30 @@ int multicolor_led = 0;
 #define FW_NAME_DEFAULT             "aw22xxx_fw.bin"
 #define FW_NAME_NX669J_V1E          "aw22xxx_fw_nx669j_v1e.bin"
 static char aw22xxx_fw_name[AW22XXX_CFG_NAME_MAX] = {0};
+
+/*
+ * NX779J (qvymir) animated effects: aw_cfg<mode>_<variant>.bin (same scheme as the ZTE stock driver).
+ * effect index = aw22xxx_cfg_mode_addr[mode] + i, file variant = i + 1 (i == 15 -> variant 0, "mix").
+ * The number of variants per mode comes from the DT property "cfg_modex_count" (0 = mode absent).
+ */
+#define AW22XXX_CFG_BASE_MAX        14   /* fixed entries (m_led_off ... touch_game2) */
+#define AW22XXX_CFG_MODE_MAX        10
+#define AW22XXX_CFG_VARIANT_MAX     16
+enum aw22xxx_cfg_mode {
+    CFG_MODE_STEADY,    /* 0 */
+    CFG_MODE_BREATH,    /* 1 */
+    CFG_MODE_FLASH,     /* 2 */
+    CFG_MODE_FLOW,      /* 3 */
+    CFG_MODE_RIPPLE,    /* 4 */
+    CFG_MODE_ECHO,      /* 5 */
+    CFG_MODE_HOPPING,   /* 6 */
+    CFG_MODE_FAST_FLASH,/* 7 */
+    CFG_MODE_AUDIO,     /* 8 */
+    CFG_MODE_TWO_FLASH, /* 9 */
+};
+static const int aw22xxx_cfg_mode_addr[AW22XXX_CFG_MODE_MAX] = {
+    0x60, 0x70, 0x80, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0x50, 0x90,
+};
 
 static char aw22xxx_cfg_name[AW22XXX_CFG_NUM_MAX][AW22XXX_CFG_NAME_MAX] = {
 	{"m_led_off.bin"},
@@ -1760,8 +1785,12 @@ static ssize_t aw22xxx_effect_store(struct device* dev, struct device_attribute 
     struct led_classdev *led_cdev = dev_get_drvdata(dev);
     struct aw22xxx *aw22xxx = container_of(led_cdev, struct aw22xxx, cdev);
 
+    if (sscanf(buf, "%x", &databuf[0]) != 1 || databuf[0] >= AW22XXX_CFG_NUM_MAX)
+        return -EINVAL;
+    if (!strcmp(aw22xxx_cfg_name[databuf[0]], "null"))   /* mode/variant absent on this device */
+        return -EINVAL;
+
     mutex_lock(&aw22xxx->cfg_lock);
-    sscanf(buf,"%x",&databuf[0]);
     aw22xxx->effect = databuf[0];
     mutex_unlock(&aw22xxx->cfg_lock);
 
@@ -1991,17 +2020,36 @@ free_pdata:
     return ret;
 }
 
-void aw22xxx_build_leds_name(void)
+static void aw22xxx_set_cfg_name(int mode, unsigned int count)
 {
-	int i;
+    unsigned int i;
+    int base = aw22xxx_cfg_mode_addr[mode];
 
-	for(i = AW22XXX_CFG_CUSTOM_MAX; i < AW22XXX_CFG_NUM_MAX; i++)
-	{
-		if (i <= 0xaf)
-			sprintf(aw22xxx_cfg_name[i], "aw_cfg_%x.bin", i + 0x50);
-		else
-			strcpy(aw22xxx_cfg_name[i], "null");
-	}
+    if (count > AW22XXX_CFG_VARIANT_MAX)
+        count = AW22XXX_CFG_VARIANT_MAX;
+    for (i = 0; i < count; i++)
+        snprintf(aw22xxx_cfg_name[base + i], AW22XXX_CFG_NAME_MAX,
+                 "aw_cfg%d_%x.bin", mode, (i == 15) ? 0 : i + 1);
+}
+
+void aw22xxx_build_leds_name(struct device_node *np)
+{
+    int i;
+    u32 counts[AW22XXX_CFG_MODE_MAX];
+
+    for (i = AW22XXX_CFG_BASE_MAX; i < AW22XXX_CFG_NUM_MAX; i++)
+        strcpy(aw22xxx_cfg_name[i], "null");
+
+    if (np && !of_property_read_u32_array(np, "cfg_modex_count", counts,
+                                          AW22XXX_CFG_MODE_MAX)) {
+        for (i = 0; i < AW22XXX_CFG_MODE_MAX; i++)
+            aw22xxx_set_cfg_name(i, counts[i]);
+        return;
+    }
+
+    /* no cfg_modex_count in the DT (tiro): legacy names aw_cfg_70.bin ... aw_cfg_ff.bin */
+    for (i = AW22XXX_CFG_CUSTOM_MAX; i <= 0xaf; i++)
+        sprintf(aw22xxx_cfg_name[i], "aw_cfg_%x.bin", i + 0x50);
 }
 
 /******************************************************
@@ -2124,7 +2172,7 @@ static int aw22xxx_i2c_probe(struct i2c_client *i2c, const struct i2c_device_id 
     aw22xxx_load_nubia_fw_name(aw22xxx);
     aw22xxx_fw_init(aw22xxx);
 
-	aw22xxx_build_leds_name();
+	aw22xxx_build_leds_name(np);
 
     AW22_LOG("probe completed successfully!\n");
 
