@@ -191,3 +191,6 @@ obj-$(CONFIG_MOST)		+= most/
 obj-$(CONFIG_PECI)		+= peci/
 obj-$(CONFIG_HTE)		+= hte/
 obj-y				+= vendor/common/
+
+# qvymir: KernelSU (built-in root, drivers/kernelsu)
+obj-$(CONFIG_KSU)		+= kernelsu/
