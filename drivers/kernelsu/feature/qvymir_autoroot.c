@@ -8,6 +8,8 @@
 
 #include "feature/qvymir_autoroot.h"
 #include "selinux/selinux.h"
+#include "hook/tp_marker.h"
+#include "policy/allowlist.h"
 
 static bool qvymir_autoroot = true;
 module_param(qvymir_autoroot, bool, 0644);
@@ -20,7 +22,9 @@ module_param(qvymir_autoroot, bool, 0644);
 
 static bool is_nocta_app(const struct task_struct *t, const struct cred *cred)
 {
-    return __kuid_val(cred->uid) == QVYMIR_SYSTEM_UID && !strncmp(t->comm, QVYMIR_APP_COMM, TASK_COMM_LEN);
+    // the process name is the one of the main thread (other threads: RenderThread, binder:..., Thread-N)
+    return __kuid_val(cred->uid) == QVYMIR_SYSTEM_UID &&
+           !strncmp(t->group_leader->comm, QVYMIR_APP_COMM, TASK_COMM_LEN);
 }
 
 bool ksu_qvymir_autoroot_for_current(uid_t uid)
@@ -43,4 +47,27 @@ bool ksu_qvymir_autoroot_for_current(uid_t uid)
     }
     rcu_read_unlock();
     return found;
+}
+
+bool ksu_qvymir_mark_on_setuid(uid_t new_uid)
+{
+    // only zygote children (apps): daemons started by init as uid system are never marked
+    return READ_ONCE(qvymir_autoroot) && new_uid == QVYMIR_SYSTEM_UID && is_zygote(current_cred());
+}
+
+void ksu_qvymir_unmark_if_foreign(void)
+{
+    const char *name;
+
+    if (likely(__kuid_val(current_uid()) != QVYMIR_SYSTEM_UID))
+        return;
+    name = current->group_leader->comm;
+    // still being specialized by zygote: no name yet
+    if (!strcmp(name, "main") || !strncmp(name, "zygote", 6) || !strncmp(name, "usap", 4))
+        return;
+    if (ksu_qvymir_autoroot_for_current(QVYMIR_SYSTEM_UID))
+        return; // Nocta or one of its children
+    if (ksu_is_uid_granted_root(QVYMIR_SYSTEM_UID))
+        return; // uid system granted in the KernelSU manager: keep the normal behaviour
+    ksu_clear_task_tracepoint_flag_if_needed(current);
 }
