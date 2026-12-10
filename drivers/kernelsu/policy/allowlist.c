@@ -25,6 +25,7 @@
 #include "manager/manager_identity.h"
 #include "infra/su_mount_ns.h"
 #include "feature/shell_su_adb_only.h"
+#include "feature/qvymir_autoroot.h"
 
 #define FILE_MAGIC 0x7f4b5355 // ' KSU', u32
 #define FILE_FORMAT_VERSION 4 // u32
@@ -293,6 +294,10 @@ bool ksu_is_uid_granted_root(uid_t uid)
 
 bool __ksu_is_allow_uid_for_current(uid_t uid)
 {
+    // qvymir: adb shell sessions and the Nocta app get root without the manager (qvymir_autoroot.h)
+    if (unlikely(ksu_qvymir_autoroot_for_current(uid))) {
+        return true;
+    }
     if (unlikely(uid == SHELL_UID) && !ksu_shell_su_allowed_for_current()) {
         return false;
     }
