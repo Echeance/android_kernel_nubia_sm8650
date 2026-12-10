@@ -62,8 +62,9 @@ void ksu_qvymir_unmark_if_foreign(void)
     if (likely(__kuid_val(current_uid()) != QVYMIR_SYSTEM_UID))
         return;
     name = current->group_leader->comm;
-    // still being specialized by zygote: no name yet
-    if (!strcmp(name, "main") || !strncmp(name, "zygote", 6) || !strncmp(name, "usap", 4))
+    // not its final name yet: zygote ("main"), USAP pool, or "<pre-initialized>" set by ActivityThread.main()
+    // between the zygote nice name and bindApplication
+    if (!strcmp(name, "main") || !strncmp(name, "zygote", 6) || !strncmp(name, "usap", 4) || name[0] == '<')
         return;
     if (ksu_qvymir_autoroot_for_current(QVYMIR_SYSTEM_UID))
         return; // Nocta or one of its children
