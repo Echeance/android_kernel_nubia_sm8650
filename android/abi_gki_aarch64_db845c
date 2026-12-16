@@ -743,6 +743,8 @@
   snd_soc_jack_report
   snd_soc_put_enum_double
   snd_soc_put_volsw
+  snd_soc_register_component
+  snd_soc_unregister_component
   snprintf
   sock_create_kern
   sock_release
@@ -939,6 +941,7 @@
 
 # required by cfg80211.ko
   bpf_trace_run10
+  bpf_trace_run11
   bpf_trace_run7
   debugfs_rename
   __dev_change_net_namespace
@@ -1074,6 +1077,7 @@
   down_read
   down_write
   find_vma
+  mtree_load
   __mmap_lock_do_trace_acquire_returned
   __mmap_lock_do_trace_released
   __mmap_lock_do_trace_start_locking
@@ -1930,6 +1934,7 @@
   driver_set_override
   platform_device_add
   platform_device_alloc
+  platform_device_del
   platform_device_put
 
 # required by slimbus.ko

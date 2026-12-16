@@ -189,6 +189,10 @@ DECLARE_RESTRICTED_HOOK(android_rvh_account_irq,
 	TP_PROTO(struct task_struct *curr, int cpu, s64 delta, bool start),
 	TP_ARGS(curr, cpu, delta, start), 1);
 
+DECLARE_RESTRICTED_HOOK(android_rvh_before_pick_task_fair_v2,
+	TP_PROTO(struct rq *rq, struct task_struct **p, struct sched_entity **se,
+			struct task_struct *prev, struct rq_flags *rf),
+	TP_ARGS(rq, p, se, prev, rf), 1);
 struct sched_entity;
 DECLARE_RESTRICTED_HOOK(android_rvh_place_entity,
 	TP_PROTO(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial, u64 *vruntime),
@@ -500,6 +504,15 @@ DECLARE_HOOK(android_vh_cpu_cgroup_css_alloc_early,
 DECLARE_HOOK(android_vh_cpu_cgroup_css_free,
 	TP_PROTO(struct cgroup_subsys_state *css),
 	TP_ARGS(css));
+
+DECLARE_HOOK(android_vh_io_schedule_profile,
+	TP_PROTO(unsigned long ret_ip, u64 duration_ns),
+	TP_ARGS(ret_ip, duration_ns));
+
+DECLARE_HOOK(android_vh_folio_wait_bit_profile,
+	TP_PROTO(unsigned long ret_ip, u64 duration_ns, int bit_nr,
+		 unsigned int caller_flags),
+	TP_ARGS(ret_ip, duration_ns, bit_nr, caller_flags));
 
 #endif /* _TRACE_HOOK_SCHED_H */
 /* This part must be outside protection */

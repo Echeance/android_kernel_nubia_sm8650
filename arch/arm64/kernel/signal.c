@@ -272,22 +272,37 @@ static int restore_sve_fpsimd_context(struct user_ctxs *user)
 	unsigned int vl, vq;
 	struct user_fpsimd_state fpsimd;
 	struct sve_context sve;
+	bool fpsimd_only;
 
 	if (__copy_from_user(&sve, user->sve, sizeof(sve)))
 		return -EFAULT;
+
+	fpsimd_only = (sve.head.size <= sizeof(*user->sve));
 
 	if (sve.flags & SVE_SIG_FLAG_SM) {
 		if (!system_supports_sme())
 			return -EINVAL;
 
+		/*
+		 * Streaming SVE state is always preserved with an SVE payload.
+		 * Only accept streaming state which has an SVE payload.
+		 */
+		if (fpsimd_only)
+			return -EINVAL;
+
 		vl = task_get_sme_vl(current);
 	} else {
 		/*
-		 * A SME only system use SVE for streaming mode so can
-		 * have a SVE formatted context with a zero VL and no
-		 * payload data.
+		 * Non-streaming SVE state may be preserved without an SVE
+		 * payload, in which case all state is saved in the FPSIMD
+		 * context.
+		 *
+		 * On SME-only systems, non-streaming (FPSIMD-only) state is
+		 * always preserved without an SVE payload, and with VL==0. On
+		 * such systems, only accept non-streaming state without an SVE
+		 * payload.
 		 */
-		if (!system_supports_sve() && !system_supports_sme())
+		if (!system_supports_sve() && !fpsimd_only)
 			return -EINVAL;
 
 		vl = task_get_sve_vl(current);
@@ -296,7 +311,7 @@ static int restore_sve_fpsimd_context(struct user_ctxs *user)
 	if (sve.vl != vl)
 		return -EINVAL;
 
-	if (sve.head.size <= sizeof(*user->sve)) {
+	if (fpsimd_only) {
 		clear_thread_flag(TIF_SVE);
 		current->thread.svcr &= ~SVCR_SM_MASK;
 		goto fpsimd_only;
@@ -1123,11 +1138,13 @@ static void do_signal(struct pt_regs *regs)
 void do_notify_resume(struct pt_regs *regs, unsigned long thread_flags)
 {
 	int thread_lazy_flag = 0;
-
+	trace_android_vh_restore_curr_resched(&thread_flags,
+			&thread_lazy_flag);
 	do {
 		trace_android_vh_read_lazy_flag(&thread_lazy_flag, &thread_flags);
 		if ((thread_flags & _TIF_NEED_RESCHED) || thread_lazy_flag) {
 			/* Unmask Debug and SError for the next task */
+			thread_lazy_flag = 0;
 			local_daif_restore(DAIF_PROCCTX_NOIRQ);
 
 			schedule();
@@ -1155,7 +1172,9 @@ void do_notify_resume(struct pt_regs *regs, unsigned long thread_flags)
 
 		local_daif_mask();
 		thread_flags = read_thread_flags();
-	} while (thread_flags & _TIF_WORK_MASK);
+		trace_android_vh_restore_curr_resched(&thread_flags,
+			&thread_lazy_flag);
+	} while (thread_flags & _TIF_WORK_MASK || thread_lazy_flag);
 }
 
 unsigned long __ro_after_init signal_minsigstksz;
