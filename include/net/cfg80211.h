@@ -26,6 +26,9 @@
 #include <linux/android_kabi.h>
 #include <net/regulatory.h>
 
+/* qvymir: tdls_mgmt() takes a link_id after @peer (6.5 API, backported by ACK 6.1 LTS) */
+#define CFG80211_TDLS_MGMT_LINK_ID 1
+
 /**
  * DOC: Introduction
  *
