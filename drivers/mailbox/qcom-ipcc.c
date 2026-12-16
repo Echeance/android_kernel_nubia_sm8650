@@ -398,7 +398,7 @@ static int qcom_ipcc_probe(struct platform_device *pdev)
 	ret = register_pm_notifier(&ipcc->hibernate_notif_block);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to register PM notifier: %d\n", ret);
-		goto err_req_irq;
+		goto err_mbox;
 	}
 
 	platform_set_drvdata(pdev, ipcc);
