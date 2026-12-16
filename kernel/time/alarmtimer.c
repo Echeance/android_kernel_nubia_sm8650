@@ -230,6 +230,10 @@ ktime_t alarm_expires_remaining(const struct alarm *alarm)
 EXPORT_SYMBOL_GPL(alarm_expires_remaining);
 
 #ifdef CONFIG_RTC_CLASS
+/* qvymir: short wakeup hold in alarmtimer_suspend() (persist.sys.qvymir.alarm_short_wake, init.ares.native.rc) */
+static bool qvymir_short_wake = true;
+module_param(qvymir_short_wake, bool, 0644);
+
 /**
  * alarmtimer_suspend - Suspend time callback
  * @dev: unused
@@ -281,7 +285,12 @@ static int alarmtimer_suspend(struct device *dev)
 		return 0;
 
 	if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
-		pm_wakeup_event(dev, 2 * MSEC_PER_SEC);
+		/*
+		 * qvymir: hold the wakeup source only until the alarm is due (+1 ms) instead of a flat 2 s
+		 * (xNombre, "alarmtimer: Minimize wakeup time": average awake time after this -EBUSY measured
+		 * 2 s -> 1.5 s). /sys/module/alarmtimer/parameters/qvymir_short_wake = 0 restores the 2 s.
+		 */
+		pm_wakeup_event(dev, qvymir_short_wake ? ktime_to_ms(min) + 1 : 2 * MSEC_PER_SEC);
 		return -EBUSY;
 	}
 
